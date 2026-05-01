@@ -1,0 +1,20 @@
+;; src/infra/db-client.fl — KimDB REST Client
+;; Uses: http://localhost:40000/api/c/
+
+(define KIMDB "http://localhost:40000/api/c")
+(define INV_COL "inv_events")
+
+(defn db-get-all []
+  (let [[$res (http_get (str KIMDB "/" INV_COL))]
+        [$body (json_parse (get $res "body"))]]
+    (or (get $body "data") [])))
+
+(defn db-get-by-item [$item-id]
+  (let [[$all (db-get-all)]]
+    (filter (fn [$e] (= (get $e "item_id") $item-id)) $all)))
+
+(defn db-append-event [$event]
+  (let [[$res (http_post (str KIMDB "/" INV_COL)
+                (json_stringify {:data $event}))]
+        [$body (json_parse (get $res "body"))]]
+    (or (get $body "success") false)))

@@ -1,0 +1,19 @@
+;; src/core/snapshot.fl — Snapshot Engine (Pure Functional)
+;; Computes current stock levels from event log
+
+(defn snapshot-apply-event [$snap $event]
+  (let [[$item-id  (get $event "item_id")]
+        [$etype    (get $event "event_type")]
+        [$qty      (or (get $event "quantity") 0)]
+        [$current  (or (get $snap $item-id) 0)]]
+    (cond
+      [(= $etype "STOCK_IN")     (assoc $snap $item-id (+ $current $qty))]
+      [(= $etype "STOCK_OUT")    (assoc $snap $item-id (- $current $qty))]
+      [(= $etype "STOCK_ADJUST") (assoc $snap $item-id $qty)]
+      [true $snap])))
+
+(defn snapshot-build [$events]
+  (reduce snapshot-apply-event {} $events))
+
+(defn snapshot-get-stock [$snap $item-id]
+  (or (get $snap $item-id) 0))

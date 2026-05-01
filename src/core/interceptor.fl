@@ -1,0 +1,21 @@
+;; src/core/interceptor.fl — Transaction Interceptor
+;; Validates transactions against current snapshot (negative stock defense)
+
+(defn interceptor-validate [$snap $event]
+  (let [[$etype   (or (get $event "event_type") "")]
+        [$item-id (or (get $event "item_id") "")]
+        [$qty     (or (get $event "quantity") 0)]]
+    (cond
+      [(= $item-id "")
+        {:valid false :code 400 :message "item_id is required"}]
+      [(<= $qty 0)
+        {:valid false :code 400 :message "quantity must be greater than zero"}]
+      [(not (or (= $etype "STOCK_IN") (= $etype "STOCK_OUT") (= $etype "STOCK_ADJUST")))
+        {:valid false :code 400 :message "event_type must be STOCK_IN, STOCK_OUT, or STOCK_ADJUST"}]
+      [(= $etype "STOCK_OUT")
+        (let [[$current (snapshot-get-stock $snap $item-id)]]
+          (if (< (- $current $qty) 0)
+            {:valid false :code 422
+             :message (str "재고 부족: 현재 " $current " 요청 " $qty)}
+            {:valid true}))]
+      [true {:valid true}])))

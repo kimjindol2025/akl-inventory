@@ -1,0 +1,192 @@
+;; akl-inventory — 재고 및 WMS
+;; FreeLang v11 | Port: 39014
+;; DB: KimDB (http://localhost:40000/api/c/)
+;; Auth: akl-api Bearer (http://localhost:39000/api/auth/userinfo)
+
+(define PORT 39014)
+(define KIMDB "http://localhost:40000/api/c")
+(define AUTH_URL "http://localhost:39000/api/auth/userinfo")
+(define SERVICE_NAME "akl-inventory")
+
+;; ── KimDB 헬퍼 ──────────────────────────────────────────────────
+
+(defn db-get [$col]
+  (let [[$res (http_get (str KIMDB "/" $col))]
+        [$body (json_parse (get $res "body"))]]
+    (or (get $body "data") [])))
+
+(defn db-post [$col $item]
+  (http_post (str KIMDB "/" $col)
+    (json_stringify {:data $item})))
+
+(defn dedupe [$items $key]
+  (let [[$m (reduce
+              (fn [$acc $item] (assoc $acc (get $item $key) $item))
+              {} $items)]]
+    (map (fn [$e] (get $e 1)) (map_entries $m))))
+
+;; ── 응답 헬퍼 ───────────────────────────────────────────────────
+
+(defn res-ok [$data]
+  (server_json {:success true :data $data}))
+
+(defn res-err [$status $msg]
+  (server_status $status {:success false :error $msg}))
+
+;; ── 인증 ────────────────────────────────────────────────────────
+
+(defn get-uid [$req]
+  (let [[$auth (server_req_header $req "authorization")]]
+    (if (or (nil? $auth) (< (length $auth) 8))
+      nil
+      (let [[$token (substring $auth 7 (length $auth))]
+            [$res (http_get_bearer AUTH_URL $token)]
+            [$body (json_parse (get $res "body"))]]
+        (if (get $body "success")
+          (get (get $body "data") "userId")
+          nil)))))
+
+(defn log-audit [$uid $action $resource $detail]
+  (http_post "http://localhost:39006/api/audit/internal/log"
+    (json_stringify {:_serviceKey "akl-service-2026"
+                     :_serviceId  SERVICE_NAME
+                     :actorId     $uid
+                     :action      $action
+                     :resource    $resource
+                     :detail      $detail})))
+
+;; ── 핸들러 ──────────────────────────────────────────────────────
+
+;; GET /health
+(defn handle-health [$req]
+  (server_json {:service "akl-inventory" :status "ok" :version "1.0.0"}))
+
+;; ── 상품(SKU) ────────────────────────────────────────────────────
+
+;; GET /api/items
+(defn handle-list-items [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$all (dedupe (db-get "inv_items") "itemId")]
+            [$mine (filter (fn [$i] (= (get $i "userId") $uid)) $all)]]
+        (res-ok $mine)))))
+
+;; POST /api/items
+(defn handle-create-item [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$body (json_parse (server_req_body $req))]
+            [$item (assoc $body
+                     "itemId"    (str "item-" (now_ms))
+                     "userId"    $uid
+                     "stock"     (or (get $body "stock") 0)
+                     "createdAt" (now_iso)
+                     "updatedAt" (now_iso))]]
+        (db-post "inv_items" $item)
+        (log-audit $uid "create" "item" (get $item "itemId"))
+        (res-ok $item)))))
+
+;; GET /api/items/:id
+(defn handle-get-item [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$iid (server_req_param $req "id")]
+            [$all (dedupe (db-get "inv_items") "itemId")]
+            [$item (first (filter (fn [$i] (= (get $i "itemId") $iid)) $all))]]
+        (cond
+          [(nil? $item) (res-err 404 "상품을 찾을 수 없습니다")]
+          [true (res-ok $item)])))))
+
+;; PUT /api/items/:id
+(defn handle-update-item [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$iid (server_req_param $req "id")]
+            [$body (json_parse (server_req_body $req))]
+            [$updated (assoc $body
+                        "itemId"    $iid
+                        "userId"    $uid
+                        "updatedAt" (now_iso))]]
+        (db-post "inv_items" $updated)
+        (log-audit $uid "update" "item" $iid)
+        (res-ok $updated)))))
+
+;; ── 입출고 (Movements) ──────────────────────────────────────────
+
+;; GET /api/movements
+(defn handle-list-movements [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$all (dedupe (db-get "inv_movements") "movId")]
+            [$mine (filter (fn [$m] (= (get $m "userId") $uid)) $all)]]
+        (res-ok $mine)))))
+
+;; POST /api/movements — 입고(in) / 출고(out) / 조정(adjust)
+(defn handle-create-movement [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$body (json_parse (server_req_body $req))]
+            [$iid  (get $body "itemId")]
+            [$type (get $body "type")]
+            [$qty  (or (get $body "qty") 0)]
+            [$all-items (dedupe (db-get "inv_items") "itemId")]
+            [$item (first (filter (fn [$i] (= (get $i "itemId") $iid)) $all-items))]]
+        (cond
+          [(nil? $item) (res-err 404 "상품을 찾을 수 없습니다")]
+          [(nil? $type) (res-err 400 "type(in/out/adjust) 필드가 필요합니다")]
+          [true
+            (let [[$cur-stock (or (get $item "stock") 0)]
+                  [$new-stock (cond
+                                [(= $type "in")     (+ $cur-stock $qty)]
+                                [(= $type "out")    (- $cur-stock $qty)]
+                                [(= $type "adjust") $qty]
+                                [true               $cur-stock])]
+                  [$mov (assoc $body
+                          "movId"    (str "mov-" (now_ms))
+                          "userId"   $uid
+                          "prevStock" $cur-stock
+                          "newStock"  $new-stock
+                          "createdAt" (now_iso))]
+                  [$updated-item (assoc $item "stock" $new-stock "updatedAt" (now_iso))]]
+              (db-post "inv_movements" $mov)
+              (db-post "inv_items" $updated-item)
+              (log-audit $uid "create" "movement" (get $mov "movId"))
+              (res-ok $mov))])))))
+
+;; GET /api/stock/low — 재고 부족 알림 (stock <= minStock)
+(defn handle-low-stock [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$all (dedupe (db-get "inv_items") "itemId")]
+            [$mine (filter (fn [$i] (= (get $i "userId") $uid)) $all)]
+            [$low (filter
+                    (fn [$i]
+                      (let [[$stock    (or (get $i "stock") 0)]
+                            [$min-stock (or (get $i "minStock") 0)]]
+                        (<= $stock $min-stock)))
+                    $mine)]]
+        (res-ok $low)))))
+
+;; ── 라우트 등록 ──────────────────────────────────────────────────
+
+(server_get    "/health"           "handle-health")
+
+(server_get    "/api/items"        "handle-list-items")
+(server_post   "/api/items"        "handle-create-item")
+(server_get    "/api/items/:id"    "handle-get-item")
+(server_put    "/api/items/:id"    "handle-update-item")
+
+(server_get    "/api/movements"    "handle-list-movements")
+(server_post   "/api/movements"    "handle-create-movement")
+
+(server_get    "/api/stock/low"    "handle-low-stock")
+
+(println (str "[akl-inventory] port=" PORT))
+(server_start PORT)

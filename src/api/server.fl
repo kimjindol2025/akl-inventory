@@ -1,0 +1,125 @@
+;; src/api/server.fl — AKL Inventory API Server (Event Sourcing + Snapshot)
+;; FreeLang v11 | Port: 39014
+;; Architecture: Event Sourcing (KimDB) + In-Memory Snapshot (per-request)
+
+(load "src/infra/db-client.fl")
+(load "src/core/snapshot.fl")
+(load "src/core/interceptor.fl")
+
+(define AUTH_URL "http://localhost:39000/api/auth/userinfo")
+(define PORT 39014)
+
+;; ── Auth ─────────────────────────────────────────────────
+
+(defn get-uid [$req]
+  (let [[$auth (server_req_header $req "authorization")]]
+    (if (or (nil? $auth) (< (length $auth) 8))
+      nil
+      (let [[$token (substring $auth 7 (length $auth))]
+            [$res (http_get_bearer AUTH_URL $token)]
+            [$body (json_parse (get $res "body"))]]
+        (if (get $body "success")
+          (get (get $body "data") "userId")
+          nil)))))
+
+;; ── Helpers ───────────────────────────────────────────────
+
+(defn res-ok [$data] (server_json {:success true :data $data}))
+(defn res-err [$status $msg] (server_status $status {:success false :error $msg}))
+
+;; ── Handlers ─────────────────────────────────────────────
+
+;; GET /health
+(defn handle-health [$req]
+  (server_json {:service "akl-inventory" :status "ok" :version "2.0.0"
+                :architecture "event-sourcing"}))
+
+;; GET /api/inventory/items — 전체 아이템 재고 스냅샷
+(defn handle-get-all [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$events (db-get-all)]
+            [$snap (snapshot-build $events)]
+            [$entries (map_entries $snap)]
+            [$items (map (fn [$e] {:item_id (get $e 0) :stock (get $e 1)}) $entries)]]
+        (res-ok {:items $items :count (length $items)})))))
+
+;; GET /api/inventory/items/:id — 특정 아이템 재고
+(defn handle-get-item [$req]
+  (let [[$uid (get-uid $req)]
+        [$item-id (server_req_param $req "id")]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$events (db-get-all)]
+            [$snap (snapshot-build $events)]
+            [$stock (snapshot-get-stock $snap $item-id)]
+            [$history (db-get-by-item $item-id)]]
+        (res-ok {:item_id $item-id
+                 :current_stock $stock
+                 :event_count (length $history)})))))
+
+;; GET /api/inventory/events/:id — 아이템 이벤트 히스토리
+(defn handle-get-events [$req]
+  (let [[$uid (get-uid $req)]
+        [$item-id (server_req_param $req "id")]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$history (db-get-by-item $item-id)]]
+        (res-ok {:item_id $item-id
+                 :events $history
+                 :count (length $history)})))))
+
+;; POST /api/inventory/transactions — 재고 트랜잭션 처리
+(defn handle-post-transaction [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$body (json_parse (server_req_body $req))]
+            [$events (db-get-all)]
+            [$snap (snapshot-build $events)]
+            [$validation (interceptor-validate $snap $body)]]
+        (if (not (get $validation "valid"))
+          (res-err (or (get $validation "code") 400) (get $validation "message"))
+          (let [[$event (assoc $body
+                          "event_id" (str "inv-" (now_ms))
+                          "actor_id" $uid
+                          "timestamp" (now_iso))]
+                [$ok (db-append-event $event)]]
+            (if $ok
+              (let [[$new-events (db-get-all)]
+                    [$new-snap (snapshot-build $new-events)]
+                    [$new-stock (snapshot-get-stock $new-snap (get $event "item_id"))]]
+                (res-ok {:event_id (get $event "event_id")
+                         :item_id (get $event "item_id")
+                         :new_stock $new-stock}))
+              (res-err 500 "이벤트 저장 실패"))))))))
+
+;; DELETE /api/inventory/adjust — 재고 조정 (STOCK_ADJUST)
+;; alias: POST /api/inventory/transactions with event_type=STOCK_ADJUST
+
+;; GET /api/inventory/low-stock — 재고 부족 알림 (threshold 기본 10)
+(defn handle-low-stock [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$threshold (or (server_req_query $req "threshold") 10)]
+            [$events (db-get-all)]
+            [$snap (snapshot-build $events)]
+            [$entries (map_entries $snap)]
+            [$low (filter (fn [$e] (< (get $e 1) $threshold)) $entries)]
+            [$items (map (fn [$e] {:item_id (get $e 0) :stock (get $e 1)}) $low)]]
+        (res-ok {:low_stock_items $items :count (length $items) :threshold $threshold})))))
+
+;; ── Routes ───────────────────────────────────────────────
+
+(server_get  "/health"                        "handle-health")
+(server_get  "/api/inventory/items"           "handle-get-all")
+(server_get  "/api/inventory/items/:id"       "handle-get-item")
+(server_get  "/api/inventory/events/:id"      "handle-get-events")
+(server_post "/api/inventory/transactions"    "handle-post-transaction")
+(server_get  "/api/inventory/low-stock"       "handle-low-stock")
+
+(println (str "[akl-inventory v2] port=" PORT " (event-sourcing)"))
+(server_get "/" (fn [$req] (server_json {:service "akl-inventory" :version "1.0.0" :description "재고 WMS v2" :status "ok"})))
+(server_start PORT)
