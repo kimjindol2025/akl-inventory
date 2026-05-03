@@ -1,13 +1,17 @@
-;; src/api/server.fl — AKL Inventory API Server (Event Sourcing + Snapshot)
+;; src/api/server.fl — AKL Inventory API Server
 ;; FreeLang v11 | Port: 39014
-;; Architecture: Event Sourcing (KimDB) + In-Memory Snapshot (per-request)
+;; DB: MariaDB (inv_items = 품목 카탈로그, inv_movements = 재고 이동)
 
-(load "src/infra/db-client.fl")
-(load "src/core/snapshot.fl")
-(load "src/core/interceptor.fl")
+(fl_require "mariadb")
 
 (define AUTH_URL "http://localhost:39000/api/auth/userinfo")
 (define PORT 39014)
+(define BASE "/home/kimjin/services/akl-inventory")
+
+(define DB (mariadb_pool_connect
+  {:host "127.0.0.1" :port 3306
+   :user "akl" :password "akl_pass_2026"
+   :database "akl" :poolSize 5}))
 
 ;; ── Auth ─────────────────────────────────────────────────
 
@@ -27,99 +31,190 @@
 (defn res-ok [$data] (server_json {:success true :data $data}))
 (defn res-err [$status $msg] (server_status $status {:success false :error $msg}))
 
-;; ── Handlers ─────────────────────────────────────────────
+;; 재고 합산: inv_movements에서 item_id별 stock 계산
+(defn calc-stock [$item-id]
+  (let [[$row (mariadb_pool_one DB
+                "SELECT COALESCE(SUM(CASE WHEN JSON_EXTRACT(data,'$.type')='in' THEN JSON_EXTRACT(data,'$.qty') WHEN JSON_EXTRACT(data,'$.type')='out' THEN -JSON_EXTRACT(data,'$.qty') ELSE JSON_EXTRACT(data,'$.qty') END),0) as stock FROM inv_movements WHERE JSON_EXTRACT(data,'$.itemId')=?"
+                [$item-id])]]
+    (or (get $row "stock") 0)))
 
-;; GET /health
-(defn handle-health [$req]
-  (server_json {:service "akl-inventory" :status "ok" :version "2.0.0"
-                :architecture "event-sourcing"}))
+;; ── 품목 카탈로그 CRUD ────────────────────────────────────
 
-;; GET /api/inventory/items — 전체 아이템 재고 스냅샷
-(defn handle-get-all [$req]
+;; GET /api/inventory/items — 전체 품목 목록 (재고 포함)
+(defn handle-get-items [$req]
   (let [[$uid (get-uid $req)]]
     (if (nil? $uid)
       (res-err 401 "인증이 필요합니다")
-      (let [[$events (db-get-all)]
-            [$snap (snapshot-build $events)]
-            [$entries (map_entries $snap)]
-            [$items (map (fn [$e] {:item_id (get $e 0) :stock (get $e 1)}) $entries)]]
-        (res-ok {:items $items :count (length $items)})))))
+      (let [[$rows (mariadb_pool_query DB "SELECT data FROM inv_items ORDER BY updated_at DESC" [])]]
+        (let [[$items (map (fn [$r] (json_parse (get $r "data"))) $rows)]]
+          (res-ok $items))))))
 
-;; GET /api/inventory/items/:id — 특정 아이템 재고
+;; GET /api/inventory/items/:id — 단일 품목
 (defn handle-get-item [$req]
   (let [[$uid (get-uid $req)]
-        [$item-id (server_req_param $req "id")]]
+        [$id (server_req_param $req "id")]]
     (if (nil? $uid)
       (res-err 401 "인증이 필요합니다")
-      (let [[$events (db-get-all)]
-            [$snap (snapshot-build $events)]
-            [$stock (snapshot-get-stock $snap $item-id)]
-            [$history (db-get-by-item $item-id)]]
-        (res-ok {:item_id $item-id
-                 :current_stock $stock
-                 :event_count (length $history)})))))
+      (let [[$row (mariadb_pool_one DB "SELECT data FROM inv_items WHERE id=?" [$id])]]
+        (if (nil? $row)
+          (res-err 404 "품목을 찾을 수 없습니다")
+          (let [[$item (json_parse (get $row "data"))]
+                [$stock (calc-stock $id)]
+                [$mvrows (mariadb_pool_query DB
+                           "SELECT data FROM inv_movements WHERE JSON_EXTRACT(data,'$.itemId')=? ORDER BY updated_at DESC LIMIT 20"
+                           [$id])]
+                [$movements (map (fn [$r] (json_parse (get $r "data"))) $mvrows)]]
+            (res-ok (assoc $item "stock" $stock "movements" $movements))))))))
 
-;; GET /api/inventory/events/:id — 아이템 이벤트 히스토리
-(defn handle-get-events [$req]
-  (let [[$uid (get-uid $req)]
-        [$item-id (server_req_param $req "id")]]
-    (if (nil? $uid)
-      (res-err 401 "인증이 필요합니다")
-      (let [[$history (db-get-by-item $item-id)]]
-        (res-ok {:item_id $item-id
-                 :events $history
-                 :count (length $history)})))))
-
-;; POST /api/inventory/transactions — 재고 트랜잭션 처리
-(defn handle-post-transaction [$req]
+;; POST /api/inventory/items — 품목 등록
+(defn handle-create-item [$req]
   (let [[$uid (get-uid $req)]]
     (if (nil? $uid)
       (res-err 401 "인증이 필요합니다")
       (let [[$body (json_parse (server_req_body $req))]
-            [$events (db-get-all)]
-            [$snap (snapshot-build $events)]
-            [$validation (interceptor-validate $snap $body)]]
-        (if (not (get $validation "valid"))
-          (res-err (or (get $validation "code") 400) (get $validation "message"))
-          (let [[$event (assoc $body
-                          "event_id" (str "inv-" (now_ms))
-                          "actor_id" $uid
-                          "timestamp" (now_iso))]
-                [$ok (db-append-event $event)]]
-            (if $ok
-              (let [[$new-events (db-get-all)]
-                    [$new-snap (snapshot-build $new-events)]
-                    [$new-stock (snapshot-get-stock $new-snap (get $event "item_id"))]]
-                (res-ok {:event_id (get $event "event_id")
-                         :item_id (get $event "item_id")
-                         :new_stock $new-stock}))
-              (res-err 500 "이벤트 저장 실패"))))))))
+            [$name (get $body "name")]]
+        (if (or (nil? $name) (= $name ""))
+          (res-err 400 "name은 필수입니다")
+          (let [[$id (str "item-" (now_ms))]
+                [$item (assoc $body
+                         "id"          $id
+                         "userId"      $uid
+                         "name"        $name
+                         "price"       (or (get $body "price") 0)
+                         "unit"        (or (get $body "unit") "개")
+                         "category"    (or (get $body "category") "")
+                         "description" (or (get $body "description") "")
+                         "threshold"   (or (get $body "threshold") 10)
+                         "stock"       0
+                         "createdAt"   (now_iso)
+                         "updatedAt"   (now_iso))]]
+            (mariadb_pool_exec DB
+              "INSERT INTO inv_items (id,user_id,data) VALUES (?,?,?) ON DUPLICATE KEY UPDATE data=VALUES(data)"
+              [$id $uid (json_stringify $item)])
+            (res-ok $item)))))))
 
-;; DELETE /api/inventory/adjust — 재고 조정 (STOCK_ADJUST)
-;; alias: POST /api/inventory/transactions with event_type=STOCK_ADJUST
+;; PUT /api/inventory/items/:id — 품목 수정
+(defn handle-update-item [$req]
+  (let [[$uid (get-uid $req)]
+        [$id (server_req_param $req "id")]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$row (mariadb_pool_one DB "SELECT data FROM inv_items WHERE id=?" [$id])]]
+        (if (nil? $row)
+          (res-err 404 "품목을 찾을 수 없습니다")
+          (let [[$existing (json_parse (get $row "data"))]
+                [$body     (json_parse (server_req_body $req))]
+                [$updated  (assoc $existing
+                              "name"        (or (get $body "name")        (get $existing "name"))
+                              "price"       (or (get $body "price")       (get $existing "price"))
+                              "unit"        (or (get $body "unit")        (get $existing "unit"))
+                              "category"    (or (get $body "category")    (get $existing "category"))
+                              "description" (or (get $body "description") (get $existing "description"))
+                              "threshold"   (or (get $body "threshold")   (get $existing "threshold"))
+                              "updatedAt"   (now_iso))]]
+            (mariadb_pool_exec DB
+              "UPDATE inv_items SET data=? WHERE id=?"
+              [(json_stringify $updated) $id])
+            (res-ok $updated)))))))
 
-;; GET /api/inventory/low-stock — 재고 부족 알림 (threshold 기본 10)
+;; DELETE /api/inventory/items/:id — 품목 삭제
+(defn handle-delete-item [$req]
+  (let [[$uid (get-uid $req)]
+        [$id (server_req_param $req "id")]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$row (mariadb_pool_one DB "SELECT data FROM inv_items WHERE id=?" [$id])]]
+        (if (nil? $row)
+          (res-err 404 "품목을 찾을 수 없습니다")
+          (do
+            (mariadb_pool_exec DB "DELETE FROM inv_items WHERE id=?" [$id])
+            (res-ok {:deleted true :id $id})))))))
+
+;; ── 재고 이동 ─────────────────────────────────────────────
+
+;; GET /api/inventory/movements — 재고 이동 목록
+(defn handle-get-movements [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$rows (mariadb_pool_query DB "SELECT data FROM inv_movements ORDER BY updated_at DESC LIMIT 100" [])]]
+        (res-ok (map (fn [$r] (json_parse (get $r "data"))) $rows))))))
+
+;; POST /api/inventory/movements — 재고 입/출고
+(defn handle-post-movement [$req]
+  (let [[$uid (get-uid $req)]]
+    (if (nil? $uid)
+      (res-err 401 "인증이 필요합니다")
+      (let [[$body   (json_parse (server_req_body $req))]
+            [$itemId (get $body "itemId")]
+            [$type   (get $body "type")]
+            [$qty    (or (get $body "qty") 0)]]
+        (cond
+          [(or (nil? $itemId) (= $itemId "")) (res-err 400 "itemId 필수")]
+          [(or (nil? $type) (= $type ""))     (res-err 400 "type(in/out/adjust) 필수")]
+          [(< $qty 1)                          (res-err 400 "qty는 1 이상")]
+          [true
+            (let [[$mid (str "mv-" (now_ms))]
+                  [$mv  (assoc $body
+                           "id"        $mid
+                           "userId"    $uid
+                           "itemId"    $itemId
+                           "type"      $type
+                           "qty"       $qty
+                           "note"      (or (get $body "note") "")
+                           "createdAt" (now_iso))]]
+              (mariadb_pool_exec DB
+                "INSERT INTO inv_movements (id,user_id,data) VALUES (?,?,?)"
+                [$mid $uid (json_stringify $mv)])
+              (let [[$new-stock (calc-stock $itemId)]]
+                (res-ok (assoc $mv "newStock" $new-stock))))])))))
+
+;; GET /api/inventory/low-stock — 재고 부족 품목
 (defn handle-low-stock [$req]
   (let [[$uid (get-uid $req)]]
     (if (nil? $uid)
       (res-err 401 "인증이 필요합니다")
-      (let [[$threshold (or (server_req_query $req "threshold") 10)]
-            [$events (db-get-all)]
-            [$snap (snapshot-build $events)]
-            [$entries (map_entries $snap)]
-            [$low (filter (fn [$e] (< (get $e 1) $threshold)) $entries)]
-            [$items (map (fn [$e] {:item_id (get $e 0) :stock (get $e 1)}) $low)]]
-        (res-ok {:low_stock_items $items :count (length $items) :threshold $threshold})))))
+      (let [[$rows (mariadb_pool_query DB "SELECT data FROM inv_items" [])]]
+        (let [[$items (map (fn [$r] (json_parse (get $r "data"))) $rows)]
+              [$with-stock (map (fn [$i]
+                                  (assoc $i "stock" (calc-stock (get $i "id"))))
+                                $items)]
+              [$low (filter (fn [$i]
+                               (< (or (get $i "stock") 0)
+                                  (or (get $i "threshold") 10)))
+                             $with-stock)]]
+          (res-ok $low))))))
 
 ;; ── Routes ───────────────────────────────────────────────
 
-(server_get  "/health"                        "handle-health")
-(server_get  "/api/inventory/items"           "handle-get-all")
-(server_get  "/api/inventory/items/:id"       "handle-get-item")
-(server_get  "/api/inventory/events/:id"      "handle-get-events")
-(server_post "/api/inventory/transactions"    "handle-post-transaction")
-(server_get  "/api/inventory/low-stock"       "handle-low-stock")
+(defn handle-index [$req]
+  (assoc (server_text (file_read (str BASE "/app/index.html")))
+    "headers" {"Content-Type" "text/html; charset=utf-8"}))
 
-(println (str "[akl-inventory v2] port=" PORT " (event-sourcing)"))
-(server_get "/" (fn [$req] (server_json {:service "akl-inventory" :version "1.0.0" :description "재고 WMS v2" :status "ok"})))
+(defn handle-login-page [$req]
+  (assoc (server_text (file_read (str BASE "/app/login.html")))
+    "headers" {"Content-Type" "text/html; charset=utf-8"}))
+
+(defn handle-auth-login [$req]
+  (let [[$body (server_req_body $req)]
+        [$res (http_post "http://localhost:39000/api/auth/login" $body)]]
+    (server_status (get $res "status") (json_parse (get $res "body")))))
+
+(server_get  "/"       "handle-index")
+(server_get  "/login"  "handle-login-page")
+(server_post "/api/auth/login" "handle-auth-login")
+(server_get    "/health"                     "handle-health")
+(server_get    "/api/inventory/items"        "handle-get-items")
+(server_get    "/api/inventory/items/:id"    "handle-get-item")
+(server_post   "/api/inventory/items"        "handle-create-item")
+(server_put    "/api/inventory/items/:id"    "handle-update-item")
+(server_delete "/api/inventory/items/:id"    "handle-delete-item")
+(server_get    "/api/inventory/movements"    "handle-get-movements")
+(server_post   "/api/inventory/movements"    "handle-post-movement")
+(server_get    "/api/inventory/low-stock"    "handle-low-stock")
+
+(defn handle-health [$req]
+  (server_json {:service "akl-inventory" :status "ok" :version "3.0.0" :db "mariadb"}))
+
+(println (str "[akl-inventory v3] port=" PORT " (mariadb)"))
 (server_start PORT)

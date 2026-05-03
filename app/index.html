@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>AKL Inventory</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg: #0d1829; --surface: #162035; --border: #1e3050;
+  --text: #e2e8f0; --muted: #64748b; --sub: #94a3b8;
+  --accent: #7c3aed; --accent2: #a78bfa;
+  --green: #4ade80; --red: #f87171; --yellow: #fbbf24; --blue: #60a5fa;
+}
+body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; min-height: 100vh; display: flex; flex-direction: column; }
+.topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 20px; height: 52px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+.logo { display: flex; align-items: center; gap: 8px; }
+.logo-badge { background: linear-gradient(135deg,#7c3aed,#6d28d9); color:#fff; font-size:10px; font-weight:800; padding:2px 7px; border-radius:4px; }
+.logo-name { font-size:16px; font-weight:800; }
+.topbar-right { display:flex; align-items:center; gap:10px; }
+.avatar { width:28px; height:28px; border-radius:50%; background:var(--accent); display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; }
+.btn-sm-out { font-size:11px; color:var(--sub); cursor:pointer; padding:3px 8px; border-radius:4px; border:1px solid var(--border); background:none; }
+.btn-sm-out:hover { border-color:var(--accent); color:var(--accent2); }
+.layout { display:flex; flex:1; overflow:hidden; height:calc(100vh - 52px); }
+.sidebar { width:200px; background:var(--surface); border-right:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0; padding:12px 0; }
+.sidebar-section { padding:6px 16px 4px; font-size:10px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
+.nav-item { padding:9px 16px; font-size:13px; color:var(--sub); cursor:pointer; display:flex; align-items:center; gap:8px; border-left:2px solid transparent; }
+.nav-item:hover { background:rgba(124,58,237,.06); color:var(--text); }
+.nav-item.active { color:var(--accent2); border-left-color:var(--accent); background:rgba(124,58,237,.08); }
+.nav-icon { font-size:14px; width:18px; text-align:center; }
+.low-badge { margin-left:auto; background:var(--red); color:#fff; font-size:10px; font-weight:700; padding:1px 5px; border-radius:99px; }
+.main { flex:1; overflow-y:auto; padding:24px; }
+.page { display:none; }
+.page.active { display:block; }
+.page-title { font-size:18px; font-weight:800; margin-bottom:4px; }
+.page-sub { font-size:13px; color:var(--muted); margin-bottom:20px; }
+
+/* 스탯 카드 */
+.stat-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; margin-bottom:24px; }
+.stat-card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:16px; }
+.stat-label { font-size:11px; color:var(--muted); margin-bottom:6px; text-transform:uppercase; letter-spacing:.04em; }
+.stat-value { font-size:28px; font-weight:800; }
+.stat-warn { color:var(--yellow); }
+.stat-ok { color:var(--green); }
+
+/* 테이블 */
+.table-wrap { background:var(--surface); border:1px solid var(--border); border-radius:10px; overflow:hidden; margin-bottom:20px; }
+.table-header { padding:12px 16px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); gap:10px; }
+.table-title { font-size:13px; font-weight:700; flex-shrink:0; }
+.search-input { flex:1; max-width:220px; padding:6px 10px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:12px; outline:none; }
+.search-input:focus { border-color:var(--accent); }
+table { width:100%; border-collapse:collapse; }
+th { padding:10px 14px; font-size:11px; font-weight:700; color:var(--muted); text-align:left; text-transform:uppercase; letter-spacing:.04em; border-bottom:1px solid var(--border); }
+td { padding:11px 14px; font-size:13px; border-bottom:1px solid rgba(30,48,80,.3); }
+tr:last-child td { border-bottom:none; }
+tr:hover td { background:rgba(255,255,255,.02); }
+.stock-low { color:var(--red); font-weight:700; }
+.stock-ok { color:var(--green); }
+.stock-zero { color:var(--muted); }
+.badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:11px; font-weight:600; }
+.badge-in { background:rgba(74,222,128,.1); color:var(--green); border:1px solid rgba(74,222,128,.2); }
+.badge-out { background:rgba(248,113,113,.1); color:var(--red); border:1px solid rgba(248,113,113,.2); }
+.badge-adjust { background:rgba(251,191,36,.1); color:var(--yellow); border:1px solid rgba(251,191,36,.2); }
+
+/* 버튼 */
+.btn-primary { padding:8px 16px; border-radius:8px; border:none; background:var(--accent); color:#fff; font-size:13px; font-weight:700; cursor:pointer; }
+.btn-primary:hover { background:#6d28d9; }
+.btn-sm { padding:4px 10px; border-radius:5px; border:1px solid var(--border); background:none; color:var(--sub); font-size:11px; cursor:pointer; }
+.btn-sm:hover { border-color:var(--accent); color:var(--accent2); }
+.btn-sm.del:hover { border-color:var(--red); color:var(--red); }
+.btn-sm.in { border-color:rgba(74,222,128,.3); color:var(--green); }
+.btn-sm.out { border-color:rgba(248,113,113,.3); color:var(--red); }
+
+/* 모달 */
+.modal-bg { display:none; position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:200; align-items:center; justify-content:center; }
+.modal-bg.show { display:flex; }
+.modal { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:28px; width:100%; max-width:480px; max-height:90vh; overflow-y:auto; }
+.modal-title { font-size:16px; font-weight:700; margin-bottom:20px; display:flex; justify-content:space-between; align-items:center; }
+.modal-close { background:none; border:none; color:var(--muted); font-size:18px; cursor:pointer; }
+.modal-close:hover { color:var(--text); }
+.form-row { margin-bottom:14px; }
+.form-label { display:block; font-size:12px; color:var(--sub); margin-bottom:5px; }
+.form-input { width:100%; padding:9px 12px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:13px; outline:none; }
+.form-input:focus { border-color:var(--accent); }
+.form-row-2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:14px; }
+.modal-footer { display:flex; gap:8px; justify-content:flex-end; margin-top:20px; }
+.btn-cancel { padding:9px 16px; border-radius:8px; border:1px solid var(--border); background:none; color:var(--sub); font-size:13px; cursor:pointer; }
+.btn-cancel:hover { border-color:var(--accent); color:var(--accent2); }
+
+/* 이동 입력 */
+.mv-type-tabs { display:flex; gap:8px; margin-bottom:16px; }
+.mv-tab { flex:1; padding:8px; border-radius:6px; border:1px solid var(--border); background:none; color:var(--sub); font-size:13px; font-weight:600; cursor:pointer; text-align:center; }
+.mv-tab.active-in { background:rgba(74,222,128,.1); border-color:rgba(74,222,128,.4); color:var(--green); }
+.mv-tab.active-out { background:rgba(248,113,113,.1); border-color:rgba(248,113,113,.4); color:var(--red); }
+.mv-tab.active-adjust { background:rgba(251,191,36,.1); border-color:rgba(251,191,36,.4); color:var(--yellow); }
+
+.empty { padding:40px; text-align:center; color:var(--muted); font-size:13px; }
+.toast { position:fixed; bottom:20px; right:20px; background:#1e293b; border:1px solid var(--border); border-radius:8px; padding:10px 16px; font-size:13px; z-index:999; transform:translateY(60px); opacity:0; transition:all .25s; }
+.toast.show { transform:translateY(0); opacity:1; }
+.toast.ok { border-color:rgba(74,222,128,.4); color:var(--green); }
+.toast.err { border-color:rgba(248,113,113,.4); color:var(--red); }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="logo">
+    <span class="logo-badge">AKL</span>
+    <span class="logo-name">Inventory</span>
+  </div>
+  <div class="topbar-right">
+    <span id="user-name" style="font-size:12px;color:var(--sub)"></span>
+    <div class="avatar" id="av">?</div>
+    <button class="btn-sm-out" onclick="logout()">로그아웃</button>
+  </div>
+</div>
+
+<div class="layout">
+  <div class="sidebar">
+    <div class="sidebar-section">메뉴</div>
+    <div class="nav-item active" onclick="showPage('items')" id="nav-items"><span class="nav-icon">📦</span> 품목 관리</div>
+    <div class="nav-item" onclick="showPage('movements')" id="nav-movements"><span class="nav-icon">🔄</span> 입출고 이력</div>
+    <div class="nav-item" onclick="showPage('lowstock')" id="nav-lowstock"><span class="nav-icon">⚠️</span> 재고 부족<span class="low-badge" id="low-cnt" style="display:none">0</span></div>
+  </div>
+
+  <div class="main">
+    <!-- 품목 관리 -->
+    <div class="page active" id="page-items">
+      <div class="page-title">품목 관리</div>
+      <div class="page-sub">재고 품목 목록 및 입출고 처리</div>
+      <div class="stat-grid" id="stat-grid">
+        <div class="stat-card"><div class="stat-label">전체 품목</div><div class="stat-value" id="s-total">-</div></div>
+        <div class="stat-card"><div class="stat-label">재고 부족</div><div class="stat-value stat-warn" id="s-low">-</div></div>
+        <div class="stat-card"><div class="stat-label">재고 없음</div><div class="stat-value stat-warn" id="s-zero">-</div></div>
+      </div>
+      <div class="table-wrap">
+        <div class="table-header">
+          <span class="table-title">품목 목록</span>
+          <input class="search-input" id="item-search" placeholder="품목명 검색..." oninput="filterItems()">
+          <button class="btn-primary" onclick="openItemModal()">+ 품목 추가</button>
+        </div>
+        <table>
+          <thead><tr>
+            <th>품목명</th><th>카테고리</th><th>단위</th><th>단가</th><th>재고</th><th>기준수량</th><th>액션</th>
+          </tr></thead>
+          <tbody id="items-tbody"><tr><td colspan="7" class="empty">로딩 중...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 입출고 이력 -->
+    <div class="page" id="page-movements">
+      <div class="page-title">입출고 이력</div>
+      <div class="page-sub">최근 100건</div>
+      <div class="table-wrap">
+        <div class="table-header">
+          <span class="table-title">이력</span>
+          <button class="btn-sm" onclick="loadMovements()">↻ 새로고침</button>
+        </div>
+        <table>
+          <thead><tr>
+            <th>일시</th><th>품목</th><th>유형</th><th>수량</th><th>메모</th>
+          </tr></thead>
+          <tbody id="mv-tbody"><tr><td colspan="5" class="empty">로딩 중...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 재고 부족 -->
+    <div class="page" id="page-lowstock">
+      <div class="page-title">재고 부족</div>
+      <div class="page-sub">기준 수량 미달 품목</div>
+      <div class="table-wrap">
+        <div class="table-header">
+          <span class="table-title" id="low-title">부족 품목</span>
+          <button class="btn-sm" onclick="loadLowStock()">↻ 새로고침</button>
+        </div>
+        <table>
+          <thead><tr><th>품목명</th><th>카테고리</th><th>현재 재고</th><th>기준 수량</th><th>부족량</th><th>입고</th></tr></thead>
+          <tbody id="low-tbody"><tr><td colspan="6" class="empty">로딩 중...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 품목 추가/수정 모달 -->
+<div class="modal-bg" id="item-modal">
+  <div class="modal">
+    <div class="modal-title">
+      <span id="item-modal-title">품목 추가</span>
+      <button class="modal-close" onclick="closeItemModal()">✕</button>
+    </div>
+    <div class="form-row">
+      <label class="form-label">품목명 *</label>
+      <input class="form-input" id="f-name" placeholder="품목명">
+    </div>
+    <div class="form-row-2">
+      <div>
+        <label class="form-label">카테고리</label>
+        <input class="form-input" id="f-category" placeholder="예: 소모품">
+      </div>
+      <div>
+        <label class="form-label">단위</label>
+        <input class="form-input" id="f-unit" placeholder="개, 박스, kg...">
+      </div>
+    </div>
+    <div class="form-row-2">
+      <div>
+        <label class="form-label">단가 (원)</label>
+        <input class="form-input" type="number" id="f-price" placeholder="0">
+      </div>
+      <div>
+        <label class="form-label">기준 수량 (부족 알림)</label>
+        <input class="form-input" type="number" id="f-threshold" placeholder="10">
+      </div>
+    </div>
+    <div class="form-row">
+      <label class="form-label">설명</label>
+      <input class="form-input" id="f-desc" placeholder="품목 설명 (선택)">
+    </div>
+    <div class="modal-footer">
+      <button class="btn-cancel" onclick="closeItemModal()">취소</button>
+      <button class="btn-primary" id="item-save-btn" onclick="saveItem()">저장</button>
+    </div>
+  </div>
+</div>
+
+<!-- 입출고 모달 -->
+<div class="modal-bg" id="mv-modal">
+  <div class="modal" style="max-width:400px;">
+    <div class="modal-title">
+      <span id="mv-modal-title">입출고</span>
+      <button class="modal-close" onclick="closeMvModal()">✕</button>
+    </div>
+    <div class="mv-type-tabs">
+      <button class="mv-tab active-in" id="tab-in" onclick="setMvType('in')">입고 ↑</button>
+      <button class="mv-tab" id="tab-out" onclick="setMvType('out')">출고 ↓</button>
+      <button class="mv-tab" id="tab-adjust" onclick="setMvType('adjust')">조정 ~</button>
+    </div>
+    <div class="form-row">
+      <label class="form-label">수량</label>
+      <input class="form-input" type="number" id="mv-qty" placeholder="수량 입력" min="1">
+    </div>
+    <div class="form-row">
+      <label class="form-label">메모</label>
+      <input class="form-input" id="mv-note" placeholder="메모 (선택)">
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:16px;">현재 재고: <span id="mv-cur-stock" style="color:var(--text);font-weight:700">-</span></div>
+    <div class="modal-footer">
+      <button class="btn-cancel" onclick="closeMvModal()">취소</button>
+      <button class="btn-primary" onclick="saveMv()">처리</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+var S = {};
+try { S = JSON.parse(localStorage.getItem('akl_session')||'{}'); } catch(e){}
+if (!S.token) { location.href = '/login'; }
+var TOKEN = S.token;
+var allItems = [];
+var editItemId = null;
+var mvItemId = null;
+var mvType = 'in';
+var itemMap = {};
+
+function api(method, path, body) {
+  return new Promise(function(resolve) {
+    var xhr = new XMLHttpRequest();
+    xhr.open(method, path);
+    xhr.setRequestHeader('Authorization', 'Bearer ' + TOKEN);
+    if (body) xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.onload = function() {
+      var d = {}; try { d = JSON.parse(xhr.responseText); } catch(ex) {}
+      resolve({ok: xhr.status < 300, data: d, status: xhr.status});
+    };
+    xhr.onerror = function() { resolve({ok: false, data: {}}); };
+    xhr.send(body || null);
+  });
+}
+
+function toast(msg, type) {
+  var t = document.getElementById('toast');
+  t.textContent = msg; t.className = 'toast show ' + (type||'');
+  setTimeout(function(){ t.className = 'toast'; }, 2500);
+}
+
+function logout() { localStorage.removeItem('akl_session'); location.href = '/login'; }
+
+function esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+function fmtNum(n) { return Number(n||0).toLocaleString(); }
+
+function fmtDate(iso) {
+  if (!iso) return '-';
+  var d = new Date(iso);
+  return (d.getMonth()+1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+}
+
+function initUser() {
+  var name = S.name || S.email || '';
+  document.getElementById('user-name').textContent = name;
+  document.getElementById('av').textContent = name ? name[0].toUpperCase() : '?';
+}
+
+function showPage(name) {
+  document.querySelectorAll('.page').forEach(function(el){ el.classList.remove('active'); });
+  document.querySelectorAll('.nav-item').forEach(function(el){ el.classList.remove('active'); });
+  document.getElementById('page-' + name).classList.add('active');
+  document.getElementById('nav-' + name).classList.add('active');
+  if (name === 'items') loadItems();
+  if (name === 'movements') loadMovements();
+  if (name === 'lowstock') loadLowStock();
+}
+
+async function loadItems() {
+  var r = await api('GET', '/api/inventory/items');
+  if (!r.ok) return;
+  allItems = (r.data.data || []);
+  allItems.forEach(function(i){ itemMap[i.id] = i.name; });
+  renderItems(allItems);
+  updateStats(allItems);
+  checkLowCount(allItems);
+}
+
+function updateStats(items) {
+  document.getElementById('s-total').textContent = items.length;
+  var low = items.filter(function(i){ return (i.stock||0) < (i.threshold||10) && (i.stock||0) > 0; }).length;
+  var zero = items.filter(function(i){ return (i.stock||0) <= 0; }).length;
+  document.getElementById('s-low').textContent = low;
+  document.getElementById('s-zero').textContent = zero;
+}
+
+function checkLowCount(items) {
+  var cnt = items.filter(function(i){ return (i.stock||0) < (i.threshold||10); }).length;
+  var el = document.getElementById('low-cnt');
+  if (cnt > 0) { el.textContent = cnt; el.style.display = ''; }
+  else { el.style.display = 'none'; }
+}
+
+function filterItems() {
+  var q = document.getElementById('item-search').value.toLowerCase();
+  var filtered = allItems.filter(function(i){ return (i.name||'').toLowerCase().includes(q) || (i.category||'').toLowerCase().includes(q); });
+  renderItems(filtered);
+}
+
+function renderItems(items) {
+  var tbody = document.getElementById('items-tbody');
+  if (items.length === 0) { tbody.innerHTML = '<tr><td colspan="7" class="empty">품목이 없습니다</td></tr>'; return; }
+  tbody.innerHTML = items.map(function(i) {
+    var stock = i.stock || 0;
+    var threshold = i.threshold || 10;
+    var stockClass = stock <= 0 ? 'stock-zero' : stock < threshold ? 'stock-low' : 'stock-ok';
+    var stockIcon = stock <= 0 ? '❌' : stock < threshold ? '⚠️' : '';
+    return '<tr>' +
+      '<td><strong>' + esc(i.name) + '</strong></td>' +
+      '<td style="color:var(--sub)">' + esc(i.category||'-') + '</td>' +
+      '<td style="color:var(--sub)">' + esc(i.unit||'개') + '</td>' +
+      '<td>₩' + fmtNum(i.price) + '</td>' +
+      '<td class="' + stockClass + '">' + stockIcon + ' ' + fmtNum(stock) + '</td>' +
+      '<td style="color:var(--muted)">' + fmtNum(threshold) + '</td>' +
+      '<td style="display:flex;gap:4px;flex-wrap:wrap;">' +
+        '<button class="btn-sm in" onclick="openMvModal(\'' + i.id + '\',\'in\',' + stock + ')">입고</button>' +
+        '<button class="btn-sm out" onclick="openMvModal(\'' + i.id + '\',\'out\',' + stock + ')">출고</button>' +
+        '<button class="btn-sm" onclick="openItemModal(\'' + i.id + '\')">수정</button>' +
+        '<button class="btn-sm del" onclick="deleteItem(\'' + i.id + '\',\'' + esc(i.name) + '\')">삭제</button>' +
+      '</td>' +
+      '</tr>';
+  }).join('');
+}
+
+async function loadMovements() {
+  var tbody = document.getElementById('mv-tbody');
+  tbody.innerHTML = '<tr><td colspan="5" class="empty">로딩 중...</td></tr>';
+  var r = await api('GET', '/api/inventory/movements');
+  if (!r.ok) { tbody.innerHTML = '<tr><td colspan="5" class="empty">불러오기 실패</td></tr>'; return; }
+  var mvs = r.data.data || [];
+  if (mvs.length === 0) { tbody.innerHTML = '<tr><td colspan="5" class="empty">이력 없음</td></tr>'; return; }
+  tbody.innerHTML = mvs.map(function(m) {
+    var typeBadge = m.type === 'in'
+      ? '<span class="badge badge-in">입고</span>'
+      : m.type === 'out'
+      ? '<span class="badge badge-out">출고</span>'
+      : '<span class="badge badge-adjust">조정</span>';
+    var qtyColor = m.type === 'in' ? 'var(--green)' : m.type === 'out' ? 'var(--red)' : 'var(--yellow)';
+    var qtySign = m.type === 'in' ? '+' : m.type === 'out' ? '-' : '~';
+    return '<tr>' +
+      '<td style="color:var(--muted);font-size:12px">' + fmtDate(m.createdAt) + '</td>' +
+      '<td>' + esc(itemMap[m.itemId] || m.itemId) + '</td>' +
+      '<td>' + typeBadge + '</td>' +
+      '<td style="color:' + qtyColor + ';font-weight:700">' + qtySign + fmtNum(m.qty) + '</td>' +
+      '<td style="color:var(--sub);font-size:12px">' + esc(m.note||'-') + '</td>' +
+      '</tr>';
+  }).join('');
+}
+
+async function loadLowStock() {
+  var tbody = document.getElementById('low-tbody');
+  tbody.innerHTML = '<tr><td colspan="6" class="empty">로딩 중...</td></tr>';
+  var r = await api('GET', '/api/inventory/low-stock');
+  if (!r.ok) { tbody.innerHTML = '<tr><td colspan="6" class="empty">불러오기 실패</td></tr>'; return; }
+  var items = r.data.data || [];
+  document.getElementById('low-title').textContent = '부족 품목 ' + items.length + '개';
+  if (items.length === 0) { tbody.innerHTML = '<tr><td colspan="6" class="empty" style="color:var(--green)">재고 부족 품목 없음</td></tr>'; return; }
+  tbody.innerHTML = items.map(function(i) {
+    var stock = i.stock || 0;
+    var threshold = i.threshold || 10;
+    var short = threshold - stock;
+    return '<tr>' +
+      '<td><strong>' + esc(i.name) + '</strong></td>' +
+      '<td style="color:var(--sub)">' + esc(i.category||'-') + '</td>' +
+      '<td class="' + (stock<=0?'stock-zero':'stock-low') + '">' + fmtNum(stock) + ' ' + esc(i.unit||'개') + '</td>' +
+      '<td style="color:var(--muted)">' + fmtNum(threshold) + '</td>' +
+      '<td style="color:var(--red);font-weight:700">-' + fmtNum(short) + '</td>' +
+      '<td><button class="btn-sm in" onclick="openMvModal(\'' + i.id + '\',\'in\',' + stock + ')">입고</button></td>' +
+      '</tr>';
+  }).join('');
+}
+
+// 품목 모달
+function openItemModal(id) {
+  editItemId = id || null;
+  document.getElementById('item-modal-title').textContent = id ? '품목 수정' : '품목 추가';
+  var i = id ? allItems.find(function(x){ return x.id === id; }) : null;
+  document.getElementById('f-name').value = i ? (i.name||'') : '';
+  document.getElementById('f-category').value = i ? (i.category||'') : '';
+  document.getElementById('f-unit').value = i ? (i.unit||'개') : '개';
+  document.getElementById('f-price').value = i ? (i.price||0) : '';
+  document.getElementById('f-threshold').value = i ? (i.threshold||10) : 10;
+  document.getElementById('f-desc').value = i ? (i.description||'') : '';
+  document.getElementById('item-modal').classList.add('show');
+  setTimeout(function(){ document.getElementById('f-name').focus(); }, 100);
+}
+function closeItemModal() { document.getElementById('item-modal').classList.remove('show'); }
+
+async function saveItem() {
+  var name = document.getElementById('f-name').value.trim();
+  if (!name) { toast('품목명을 입력하세요', 'err'); return; }
+  var btn = document.getElementById('item-save-btn');
+  btn.disabled = true;
+  var body = JSON.stringify({
+    name: name,
+    category: document.getElementById('f-category').value.trim(),
+    unit: document.getElementById('f-unit').value.trim() || '개',
+    price: Number(document.getElementById('f-price').value) || 0,
+    threshold: Number(document.getElementById('f-threshold').value) || 10,
+    description: document.getElementById('f-desc').value.trim()
+  });
+  var r = editItemId
+    ? await api('PUT', '/api/inventory/items/' + editItemId, body)
+    : await api('POST', '/api/inventory/items', body);
+  btn.disabled = false;
+  if (r.ok) {
+    toast(editItemId ? '수정되었습니다' : '품목이 추가되었습니다', 'ok');
+    closeItemModal();
+    loadItems();
+  } else {
+    toast((r.data && r.data.error) || '저장 실패', 'err');
+  }
+}
+
+async function deleteItem(id, name) {
+  if (!confirm('"' + name + '"을 삭제하시겠습니까?')) return;
+  var r = await api('DELETE', '/api/inventory/items/' + id);
+  if (r.ok) { toast('삭제되었습니다', 'ok'); loadItems(); }
+  else toast((r.data && r.data.error) || '삭제 실패', 'err');
+}
+
+// 입출고 모달
+function openMvModal(itemId, type, curStock) {
+  mvItemId = itemId;
+  var item = allItems.find(function(i){ return i.id === itemId; });
+  document.getElementById('mv-modal-title').textContent = (item ? item.name : '') + ' 입출고';
+  document.getElementById('mv-cur-stock').textContent = fmtNum(curStock) + ' ' + (item ? (item.unit||'개') : '');
+  document.getElementById('mv-qty').value = '';
+  document.getElementById('mv-note').value = '';
+  setMvType(type || 'in');
+  document.getElementById('mv-modal').classList.add('show');
+  setTimeout(function(){ document.getElementById('mv-qty').focus(); }, 100);
+}
+function closeMvModal() { document.getElementById('mv-modal').classList.remove('show'); }
+
+function setMvType(type) {
+  mvType = type;
+  ['in','out','adjust'].forEach(function(t) {
+    var el = document.getElementById('tab-' + t);
+    el.className = 'mv-tab' + (t === type ? ' active-' + t : '');
+  });
+}
+
+async function saveMv() {
+  var qty = Number(document.getElementById('mv-qty').value);
+  if (!qty || qty < 1) { toast('수량을 입력하세요 (1 이상)', 'err'); return; }
+  var r = await api('POST', '/api/inventory/movements', JSON.stringify({
+    itemId: mvItemId,
+    type: mvType,
+    qty: qty,
+    note: document.getElementById('mv-note').value.trim()
+  }));
+  if (r.ok) {
+    var label = mvType === 'in' ? '입고' : mvType === 'out' ? '출고' : '조정';
+    var newStock = r.data.data && r.data.data.newStock;
+    toast(label + ' 완료' + (newStock !== undefined ? ' (현재 재고: ' + fmtNum(newStock) + ')' : ''), 'ok');
+    closeMvModal();
+    loadItems();
+  } else {
+    toast((r.data && r.data.error) || '처리 실패', 'err');
+  }
+}
+
+initUser();
+loadItems();
+</script>
+</body>
+</html>
