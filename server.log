@@ -1,0 +1,9 @@
+[2m💡  개발 중에는: freelang watch server.fl[0m
+[akl-inventory] port=39014
+server listening on :39014
+(node:26300) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+✅ [req_1777891531533_1] GET /health 200 7ms
+✅ [req_1777891539181_2] GET /health 200 2ms
+✅ [req_1777891547050_3] GET /health 200 1ms
+✅ [req_1777891643307_4] GET /health 200 1ms

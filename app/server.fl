@@ -1,38 +1,39 @@
 ;; akl-inventory — 재고 및 WMS
 ;; FreeLang v11 | Port: 39014
-;; DB: MariaDB
+;; DB: SQLite
 ;; Auth: akl-api Bearer (http://localhost:39000/api/auth/userinfo)
 
 (define PORT 39014)
 (define AUTH_URL "http://localhost:39000/api/auth/userinfo")
 (define SERVICE_NAME "akl-inventory")
+(define DB "/root/kim/akl-inventory/data/inventory.sqlite")
 
-(fl_require "mariadb")
-
-(define DB (mariadb_pool_connect
-  {:host "127.0.0.1" :port 3306
-   :user "akl" :password "akl_pass_2026"
-   :database "akl" :poolSize 3}))
+(defn ensure-table [$col]
+  (db_create DB (str "CREATE TABLE IF NOT EXISTS \"" $col "\" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '{}')")))
 
 (defn db-get [$col]
-  (let [[$rows (mariadb_pool_query DB (str "SELECT data FROM `" $col "`") [])]]
+  (ensure-table $col)
+  (let [[$rows (db_query DB (str "SELECT data FROM \"" $col "\"") [])]]
     (map (fn [$r] (json_parse (get $r "data"))) $rows)))
 
 (defn db-post [$col $item]
+  (ensure-table $col)
   (let [[$rid (or (get $item "id") (str $col "-" (now_ms)))]
         [$uid (or (get $item "userId") (get $item "user_id") "")]]
-    (mariadb_pool_exec DB
-      (str "INSERT INTO `" $col "` (id,user_id,data) VALUES (?,?,?) ON DUPLICATE KEY UPDATE data=VALUES(data),user_id=VALUES(user_id)")
+    (db_exec DB
+      (str "INSERT OR REPLACE INTO \"" $col "\" (id, user_id, data) VALUES (?,?,?)")
       [$rid $uid (json_stringify $item)])))
 
 (defn db-put [$col $id $item]
-  (mariadb_pool_exec DB
-    (str "UPDATE `" $col "` SET data=? WHERE id=?")
+  (ensure-table $col)
+  (db_exec DB
+    (str "UPDATE \"" $col "\" SET data=? WHERE id=?")
     [(json_stringify $item) $id]))
 
 (defn db-delete [$col $id]
-  (mariadb_pool_exec DB
-    (str "DELETE FROM `" $col "` WHERE id=?")
+  (ensure-table $col)
+  (db_exec DB
+    (str "DELETE FROM \"" $col "\" WHERE id=?")
     [$id]))
 
 (defn dedupe [$items $key] $items)
