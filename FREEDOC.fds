@@ -1,20 +1,26 @@
 FREEDOC {
-  version: 1
-  spec: "2026-05"
+  version: 2
+  entry: app/server.fl
 }
-
 IDENTITY {
-  what: akl-inventory
-  domain: akl-platform
-  lang: nodejs
+  what: akl_inventory
+  domain: akl_platform
+  lang: freelang_v11
+  purpose: inventory_wms
 }
-
 POSITION {
-  status: in_progress
-  current: production
+  status: done
+  stage: "production"
+  current: stock_in_out_location
+  next: [barcode_scan, auto_reorder]
+  note: "재고·WMS. 입출고·위치추적·재고 부족 알림. port 39014"
 }
-
 MAP {
-  entry: index.js
+  entry: app/server.fl
+  lib: ../akl-lib
 }
-
+FIXED {
+  port: 39014
+  db: sqlite
+  features: [stock_in, stock_out, location, low_stock_alert]
+}
